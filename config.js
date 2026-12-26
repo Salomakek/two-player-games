@@ -1,3 +1,3 @@
 const SB_URL='';
 const SB_KEY='';
-const ONCLICKA_SPOT='477600';
+const MONETAG_ZONE='12573789';
