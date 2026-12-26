@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Fruit Ninja Battle</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#073b34;font-family:system-ui,sans-serif;color:#fff6e0}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#hud{position:fixed;left:14px;right:14px;top:calc(10px + env(safe-area-inset-top));display:flex;justify-content:space-between;align-items:center;font-size:24px;font-weight:800;pointer-events:none}
+select{font:700 16px system-ui;padding:12px;border-radius:16px;min-width:230px}
+#slow,#pause{pointer-events:auto;width:46px;height:46px;padding:0;margin:0;font-size:20px}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#052b26cc;text-align:center;padding:24px}
+h1{font-size:46px;line-height:1;font-weight:900;color:#ffc43d;text-shadow:0 5px 0 #d9361f}
+button{border:0;border-radius:30px;background:#ff5a36;color:#fff;font:800 18px system-ui;padding:15px;min-width:230px;box-shadow:0 4px 0 #a82a14}
+button.alt{background:#14806d;box-shadow:0 4px 0 #0a4d42}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud" hidden><span id="score">0</span><span id="lives"></span><button id="slow" class="alt" aria-label="Sekinlashtirish">🐢</button><button id="pause" class="alt" aria-label="Pauza">II</button></div>
+<div id="menu">
+  <h1 id="title">Fruit Ninja<br>Battle</h1>
+  <p id="info">Mevalarni barmoq bilan kesing. Bombaga tegmang.</p>
+  <select id="mode" aria-label="Rejim"><option value="classic">Klassik: 3 jon, bombalar</option><option value="zen">Zen: 90 soniya, bombasiz</option><option value="survival">Omon qolish: tobora qiyin</option><option value="time">Vaqtga qarshi: 60 soniya</option></select>
+  <button id="play">O'ynash</button>
+  <button id="revive" class="alt" hidden>📺 Reklama ko'rib, +1 jon</button>
+  <button id="restart" class="alt" hidden>Qaytadan boshlash</button>
+  <button id="sound" class="alt">Ovoz: yoniq</button>
+</div>
+<script src="config.js"></script>
+<script src="ads.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+const tg=window.Telegram&&Telegram.WebApp;
+if(tg){tg.ready();tg.expand();tg.disableVerticalSwipes&&tg.isVersionAtLeast('7.7')&&tg.disableVerticalSwipes()}
+const FRUITS=[['🍉','#ff4d5e'],['🍊','#ff9f1c'],['🍎','#e8342b'],['🍋','#ffe14a'],['🥝','#8bc34a'],['🍓','#ff3b63'],['🍑','#ff9a76'],['🍍','#ffd23f'],['🥥','#f5f0e1'],['🍇','#9b5de5']];
+let W,H,state='menu',items=[],bits=[],trail=[],texts=[],score,lives,time,spawn,combo,comboT,revived,last=0,sound=true,ac;
+let best=0,mode='classic',slowT=0,slowUsed=false;
+const timed=()=>mode==='zen'?90:mode==='time'?60:0;
+function size(){const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',size);size();
+
+function beep(f,len=.08,type='triangle'){
+  if(!sound)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+  const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;
+  o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(f/3,t+len);
+  v.gain.setValueAtTime(.15,t);v.gain.exponentialRampToValueAtTime(.001,t+len);
+  o.connect(v);v.connect(ac.destination);o.start(t);o.stop(t+len)}catch(e){}
+}
+const buzz=s=>{try{tg&&tg.HapticFeedback.impactOccurred(s)}catch(e){}};
+const hud=()=>{$('score').textContent=score;$('lives').textContent=timed()?'⏱ '+Math.max(0,Math.ceil(timed()-time)):'❤️'.repeat(lives)+'🖤'.repeat(Math.max(0,3-lives))};
+const say=(t,x,y)=>texts.push({t,x:Math.max(90,Math.min(W-90,x)),y,life:1});
+
+function launch(){
+  const hard=mode==='survival'?2:1;
+  const bomb=mode!=='zen'&&time>5&&Math.random()<Math.min(.4,(.08+time/600)*hard);
+  const f=FRUITS[Math.random()*FRUITS.length|0];
+  const x=W*(.15+Math.random()*.7),grav=H*.9;
+  const rise=H*(.6+Math.random()*.22);
+  items.push({bomb,e:bomb?'💣':f[0],col:f[1],x,y:H+50,vx:(W/2-x)*(.2+Math.random()*.4),vy:-Math.sqrt(2*grav*rise),grav,a:0,va:(Math.random()-.5)*4,r:Math.min(42,W*.1)});
+}
+function start(){
+  items=[];bits=[];texts=[];trail=[];score=0;lives=3;time=0;spawn=.5;combo=0;comboT=0;revived=false;
+  mode=$('mode').value;slowT=0;slowUsed=false;$('slow').disabled=false;$('slow').textContent='🐢';
+  try{best=+localStorage.getItem('ninjaBest_'+mode)||0}catch(e){best=0}
+  hud();resume();
+}
+function resume(){state='play';$('menu').hidden=true;$('hud').hidden=false;try{tg&&tg.BackButton.show()}catch(e){}}
+function show(title,info,play,canRevive,canRestart){
+  $('mode').hidden=canRestart;$('title').textContent=title;$('info').textContent=info;$('play').textContent=play;
+  $('revive').hidden=!canRevive;$('restart').hidden=!canRestart;$('menu').hidden=false;
+  try{tg&&tg.BackButton.hide()}catch(e){}
+}
+function pause(){if(state!=='play')return;state='pause';trail=[];show('Pauza','Hisob: '+score,'Davom etish',false,true)}
+function over(){
+  state='over';trail=[];
+  if(score>best){best=score;try{localStorage.setItem('ninjaBest_'+mode,best)}catch(e){}}
+  const ad=!timed()&&!revived&&window.Ads&&Ads.on;
+  show("O'yin tugadi",`Hisob: ${score}. Rekord: ${best}.`+(revived?' Qo\'shimcha jon ishlatildi.':''),'Yangi o\'yin',ad,false);
+}
+function hurt(){buzz('heavy');if(timed()){score=Math.max(0,score-5);hud();return}lives--;hud();if(lives<=0)over()}
+
+function slice(x1,y1,x2,y2){
+  const dx=x2-x1,dy=y2-y1,len=dx*dx+dy*dy;
+  if(len<16)return;
+  for(let i=items.length-1;i>=0&&state==='play';i--){
+    const o=items[i],t=Math.max(0,Math.min(1,((o.x-x1)*dx+(o.y-y1)*dy)/len));
+    const dist=Math.hypot(o.x-x1-t*dx,o.y-y1-t*dy);
+    if(dist>o.r)continue;
+    items.splice(i,1);
+    if(o.bomb){beep(120,.5,'sawtooth');say('💥',o.x,o.y);hurt();continue}
+    combo=comboT>0?combo+1:1;comboT=.25;
+    const perfect=dist<o.r*.2;
+    score+=perfect?3:1;
+    if(perfect)say('Aniq zarba! +3',o.x,o.y);
+    if(combo>=3){score+=combo;say(combo+'x kombo!',o.x,o.y-34)}
+    beep(500+combo*90);buzz('light');hud();
+    const n=Math.atan2(dy,dx)+Math.PI/2;
+    for(const s of[-1,1])bits.push({e:o.e,half:s,cut:Math.atan2(dy,dx),x:o.x,y:o.y,vx:o.vx+Math.cos(n)*s*120,vy:o.vy*.4+Math.sin(n)*s*120,a:0,va:s*3,r:o.r,life:1.5});
+    for(let k=0;k<12;k++)bits.push({col:o.col,x:o.x,y:o.y,vx:(Math.random()-.5)*400,vy:(Math.random()-.7)*400,r:2+Math.random()*5,life:.7});
+  }
+}
+let finger=null,px,py;
+cv.onpointerdown=e=>{finger=e.pointerId;px=e.clientX;py=e.clientY};
+cv.onpointermove=e=>{
+  if(e.pointerId!==finger||state!=='play')return;
+  trail.push({x1:px,y1:py,x:e.clientX,y:e.clientY,life:.15});
+  slice(px,py,e.clientX,e.clientY);px=e.clientX;py=e.clientY;
+};
+cv.onpointerup=cv.onpointercancel=()=>finger=null;
+
+function draw(o){
+  g.save();g.translate(o.x,o.y);g.rotate(o.a);
+  if(o.half){g.rotate(o.cut-o.a);g.beginPath();g.rect(-o.r*1.5,o.half<0?-o.r*1.5:0,o.r*3,o.r*1.5);g.clip();g.rotate(o.a-o.cut)}
+  g.font=o.r*1.8+'px serif';g.textAlign='center';g.textBaseline='middle';g.fillText(o.e,0,0);g.restore();
+}
+function frame(now){
+  const dt=Math.min(.033,(now-last)/1000||0);last=now;
+  g.clearRect(0,0,W,H);
+  if(state==='play'){
+    if(slowT>0){slowT-=dt;$('slow').textContent=Math.ceil(Math.max(0,slowT))}else if(slowUsed)$('slow').textContent='🐢';
+    const k=slowT>0?.45:1;
+    time+=dt;hud();if(timed()&&time>=timed())over();spawn-=dt*k;comboT-=dt;
+    if(spawn<=0){const n=1+(Math.random()*Math.min(4,1+time/20)|0);for(let i=0;i<n;i++)launch();spawn=Math.max(.8,1.8-time/(mode==='survival'?45:90))}
+  }
+  const step=state==='pause'?0:dt*(slowT>0?.45:1);
+  for(let i=items.length-1;i>=0;i--){
+    const o=items[i];o.vy+=o.grav*step;o.x+=o.vx*step;o.y+=o.vy*step;o.a+=o.va*step;draw(o);
+    if(o.y>H+60&&o.vy>0){items.splice(i,1);if(!o.bomb&&state==='play')hurt()}
+  }
+  bits=bits.filter(b=>{
+    b.life-=step;b.vy+=H*.9*step;b.x+=b.vx*step;b.y+=b.vy*step;
+    if(b.half){b.a+=b.va*step;draw(b)}else{g.fillStyle=b.col;g.beginPath();g.arc(b.x,b.y,b.r,0,7);g.fill()}
+    return b.life>0;
+  });
+  g.lineCap='round';g.strokeStyle='#fff';
+  trail=trail.filter(s=>{s.life-=dt;if(s.life<=0)return false;g.lineWidth=s.life*60;g.beginPath();g.moveTo(s.x1,s.y1);g.lineTo(s.x,s.y);g.stroke();return true});
+  g.font='800 22px system-ui';g.textAlign='center';g.fillStyle='#ffc43d';
+  texts=texts.filter(t=>{t.life-=step;t.y-=40*step;g.fillText(t.t,t.x,t.y);return t.life>0});
+  requestAnimationFrame(frame);
+}
+$('play').onclick=()=>state==='pause'?resume():start();
+$('restart').onclick=start;
+$('pause').onclick=pause;
+$('slow').onclick=()=>{if(state!=='play'||slowUsed)return;slowUsed=true;slowT=5;$('slow').disabled=true;beep(300,.4,'sine')};
+$('sound').onclick=()=>{sound=!sound;$('sound').textContent='Ovoz: '+(sound?'yoniq':"o'chiq")};
+$('revive').onclick=async()=>{
+  const b=$('revive');b.disabled=true;$('play').disabled=true;b.textContent='Reklama yuklanmoqda...';
+  const ok=await Ads.watch();
+  b.disabled=false;$('play').disabled=false;b.textContent="📺 Reklama ko'rib, +1 jon";
+  if(ok){revived=true;lives=1;items=[];hud();resume()}
+  else $('info').textContent="Reklama chiqmadi, jon berilmadi. Qayta urinib ko'ring.";
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+try{tg&&tg.BackButton.onClick(pause)}catch(e){}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
